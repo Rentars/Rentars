@@ -29,7 +29,7 @@ jobs:
     name: Image Vulnerability Scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build backend image
         run: |
@@ -96,7 +96,7 @@ jobs:
       TF_VAR_secret_arn_stellar_admin_secret:      ${{ secrets.STAGING_ARN_STELLAR_ADMIN_SECRET }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Configure AWS credentials (plan-only role)
         uses: aws-actions/configure-aws-credentials@v4

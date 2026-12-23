@@ -59,7 +59,7 @@ jobs:
       SEARCH_BENCH_ROWS: ${{ github.event.inputs.rows || '20000' }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Verify PostgreSQL infrastructure (bounded readiness wait)
         run: |
