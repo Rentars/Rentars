@@ -326,11 +326,14 @@ impl BookingContract {
                 .persistent()
                 .extend_ttl(&existing_key, LEDGER_THRESHOLD, LEDGER_TARGET);
 
+            // Cancelled bookings no longer hold the dates; skip them.
             if existing.status == BookingStatus::Cancelled {
                 continue;
             }
 
-            let overlaps = !(check_out <= existing.check_in || check_in >= existing.check_out);
+            // Overlap rule: [A_start, A_end) and [B_start, B_end) overlap when
+            // A_start < B_end && B_start < A_end.
+            let overlaps = check_in < existing.check_out && existing.check_in < check_out;
             assert!(!overlaps, "Booking dates overlap with an existing booking");
         }
 
@@ -799,7 +802,8 @@ impl BookingContract {
                 continue;
             }
 
-            let overlaps = !(check_out <= existing.check_in || check_in >= existing.check_out);
+            // Overlap rule: A_start < B_end && B_start < A_end.
+            let overlaps = check_in < existing.check_out && existing.check_in < check_out;
             if overlaps {
                 return false;
             }

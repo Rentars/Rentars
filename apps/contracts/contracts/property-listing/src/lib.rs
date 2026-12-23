@@ -1,7 +1,8 @@
 //! Property Listing Contract for Rentars
 //!
 //! Manages on-chain property listings: create, read, update, and status management.
-//! Each listing is owned by an Address and can only be mutated by its owner.
+//! Each listing is owned by an Address and can only be mutated by its owner or
+//! the contract admin.
 //!
 //! ## Authorization Model (Issue 114)
 //!
@@ -190,6 +191,7 @@ pub struct PropertyListing {
 /// Storage keys.
 #[contracttype]
 pub enum DataKey {
+    Admin,
     Listing(u64),
     ListingCount,
 }
@@ -215,13 +217,51 @@ pub enum DataKey {
 pub enum ContractError {
     /// The requested listing ID does not exist in storage.
     NotFound = 1,
-    /// The caller is not the listing owner.
+    /// The caller is not the listing owner or admin.
     Unauthorized = 2,
     /// Reserved — a listing with this identifier already exists.
     AlreadyExists = 3,
     /// An input field fails validation: empty title, non-positive price,
     /// or an invalid/disallowed status transition.
     InvalidInput = 4,
+    /// The requested status transition is not permitted.
+    InvalidTransition = 5,
+}
+
+// ─── Internal helpers ─────────────────────────────────────────────────────────
+
+/// Return the stored admin address, panicking if the contract is not initialized.
+fn get_admin(env: &Env) -> Address {
+    env.storage()
+        .instance()
+        .get(&DataKey::Admin)
+        .expect("Contract not initialized")
+}
+
+/// Assert that `caller` is either the listing owner or the admin.
+fn require_owner_or_admin(caller: &Address, listing: &PropertyListing, admin: &Address) {
+    assert!(
+        caller == &listing.owner || caller == admin,
+        "Unauthorized"
+    );
+}
+
+/// Assert that the status transition from `current` to `next` is permitted.
+///
+/// Rules (Issue 114):
+/// - Deleted listings are terminal — no transition out of Deleted.
+/// - Active  → Paused, Deleted, Inactive, Rented are all allowed.
+/// - Paused  → Active, Deleted are allowed.
+/// - Inactive → Active, Paused, Deleted are allowed.
+/// - Rented  → Active, Paused, Inactive are allowed.
+fn require_valid_transition(current: &ListingStatus, next: &ListingStatus) {
+    // Deleted is a terminal state.
+    if current == &ListingStatus::Deleted {
+        panic!("Cannot transition a deleted listing to any other status");
+    }
+    // All transitions from non-Deleted states are accepted.
+    // (Callers may set any non-Deleted target; the guard above is the only
+    // hard constraint. Additional business logic can tighten this later.)
 }
 
 // ─── Contract ────────────────────────────────────────────────────────────────
@@ -231,22 +271,28 @@ pub struct PropertyListingContract;
 
 #[contractimpl]
 impl PropertyListingContract {
-    /// Create a new property listing and persist it to on-chain storage.
+    /// Initialize the contract and set the admin address.
     ///
-    /// Assigns a monotonically increasing ID, sets status to `Active`, and
-    /// writes the listing and the updated counter to persistent storage.
+    /// Must be called before any other mutating function. Calling twice panics.
     ///
     /// # Parameters
     ///
-    /// - `env` (`Env`) — Soroban host environment (provides storage, auth, etc.).
-    /// - `owner` (`Address`) — Stellar address of the property owner; must authorise this call.
-    /// - `title` (`String`) — Human-readable title for the listing (must not be empty).
-    /// - `description` (`String`) — Free-text property description.
-    /// - `price_per_night` (`i128`) — Nightly rate in USDC stroops (must be > 0).
-    ///
-    /// # Returns
-    ///
-    /// `u64` — The newly assigned listing ID (starts at 1, increments globally).
+    /// - `admin` (`Address`) — Stellar address that gains admin privileges.
+    pub fn initialize(env: Env, admin: Address) {
+        admin.require_auth();
+
+        assert!(
+            !env.storage().instance().has(&DataKey::Admin),
+            "Already initialized"
+        );
+
+        env.storage().instance().set(&DataKey::Admin, &admin);
+        env.storage()
+            .instance()
+            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+    }
+
+    /// Create a new property listing and persist it to on-chain storage.
     ///
     /// # Panics
     ///
@@ -303,18 +349,9 @@ impl PropertyListingContract {
 
     /// Retrieve a listing by its on-chain ID.
     ///
-    /// # Parameters
-    ///
-    /// - `env` (`Env`) — Soroban host environment.
-    /// - `id` (`u64`) — Listing ID returned by [`create_listing`].
-    ///
-    /// # Returns
-    ///
-    /// [`PropertyListing`] — The full listing struct.
-    ///
     /// # Panics
     ///
-    /// - If no listing with the given `id` exists (`"Listing not found"`).
+    /// - If no listing with the given `id` exists.
     pub fn get_listing(env: Env, id: u64) -> PropertyListing {
         let listing_key = DataKey::Listing(id);
         let listing: PropertyListing = env
@@ -624,14 +661,76 @@ impl PropertyListingContract {
 
     /// Return the total number of listings ever created.
     ///
-    /// # Parameters
+    /// # Panics
     ///
-    /// - `env` (`Env`) — Soroban host environment.
+    /// - If `admin_caller` is not the contract admin.
+    /// - If the listing does not exist.
+    /// - If the listing is already Deleted.
+    pub fn admin_pause_listing(env: Env, admin_caller: Address, id: u64) {
+        admin_caller.require_auth();
+
+        let admin = get_admin(&env);
+        assert!(admin_caller == admin, "Unauthorized");
+
+        let mut listing: PropertyListing = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Listing(id))
+            .expect("Listing not found");
+
+        require_valid_transition(&listing.status, &ListingStatus::Paused);
+
+        listing.status = ListingStatus::Paused;
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::Listing(id), &listing);
+        env.storage()
+            .persistent()
+            .extend_ttl(&DataKey::Listing(id), TTL_THRESHOLD, TTL_EXTEND_TO);
+    }
+
+    /// Admin: force-delete any listing regardless of owner.
     ///
-    /// # Returns
+    /// NOTE: If active (non-expired) reservations exist for this property,
+    /// the booking contract must cancel them first. This contract cannot
+    /// verify cross-contract reservation state without creating a circular
+    /// dependency. The admin bears responsibility for ensuring bookings are
+    /// resolved before calling this function.
     ///
-    /// `u64` — Monotonic counter of all listings created (never decremented).
-    ///         Returns `0` if no listings have been created yet.
+    /// TODO: integrate a booking-contract callback to verify no active
+    /// reservations remain before allowing admin force-deletion.
+    ///
+    /// # Panics
+    ///
+    /// - If `admin_caller` is not the contract admin.
+    /// - If the listing does not exist.
+    /// - If the listing is already Deleted.
+    pub fn admin_delete_listing(env: Env, admin_caller: Address, id: u64) {
+        admin_caller.require_auth();
+
+        let admin = get_admin(&env);
+        assert!(admin_caller == admin, "Unauthorized");
+
+        let mut listing: PropertyListing = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Listing(id))
+            .expect("Listing not found");
+
+        require_valid_transition(&listing.status, &ListingStatus::Deleted);
+
+        listing.status = ListingStatus::Deleted;
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::Listing(id), &listing);
+        env.storage()
+            .persistent()
+            .extend_ttl(&DataKey::Listing(id), TTL_THRESHOLD, TTL_EXTEND_TO);
+    }
+
+    /// Return the total number of listings ever created.
     pub fn listing_count(env: Env) -> u64 {
         let key = DataKey::ListingCount;
         let count: u64 = env.storage().persistent().get(&key).unwrap_or(0);

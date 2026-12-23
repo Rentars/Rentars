@@ -1,7 +1,11 @@
+node_modules/
 node_modules
+.next/
 .next
+dist/
 dist
 .env
+.env.local
 .env*.local
 .env.production
 # NOTE: lockfiles are deliberately COMMITTED so CI installs are frozen and
@@ -11,7 +15,9 @@ dist
 package-lock.json
 **/package-lock.json
 target
+coverage/
 coverage
+.nyc_output/
 .nyc_output
 *.log
 npm-debug.log*
@@ -21,16 +27,27 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 *.tsbuildinfo
+.cache/
 .cache
+.parcel-cache/
 .parcel-cache
+.vite/
 .vite
+storybook-static/
 storybook-static
+build/
 build
+out/
 out
+tmp/
 tmp
+temp/
 temp
+*.snap
 *.test.snap
+__snapshots__/
 __snapshots__
+snapshots/
 snapshots
 
 # ── Local noise and generated artifacts (#1197–#1200 batch) ──────────────────
